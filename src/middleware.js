@@ -1,24 +1,23 @@
-import { NextResponse } from 'next/server';
+import { NextResponse } from "next/server";
+import { ADMIN_SESSION_COOKIE, verifyAdminSession } from "@/lib/adminSession";
 
-export function middleware(req) {
-  // Check if the user has the secure auth cookie
-  const isAuthenticated = req.cookies.get('admin_auth')?.value === 'true';
-  const path = req.nextUrl.pathname;
+export async function middleware(request) {
+  const path = request.nextUrl.pathname;
+  const session = await verifyAdminSession(request.cookies.get(ADMIN_SESSION_COOKIE)?.value);
 
-  // If they try to access the dashboard without being authenticated, kick them to login
-  if (path.startsWith('/dashboard') && !isAuthenticated) {
-    return NextResponse.redirect(new URL('/login', req.url));
+  if (path.startsWith("/dashboard") && !session) {
+    const url = request.nextUrl.clone();
+    url.pathname = "/login";
+    url.search = "";
+    return NextResponse.redirect(url);
   }
-
-  // If they are already logged in and try to go to the login page, send them to the dashboard
-  if (path === '/login' && isAuthenticated) {
-    return NextResponse.redirect(new URL('/dashboard', req.url));
+  if (path === "/login" && session) {
+    const url = request.nextUrl.clone();
+    url.pathname = "/dashboard";
+    url.search = "";
+    return NextResponse.redirect(url);
   }
-
   return NextResponse.next();
 }
 
-// Only run middleware on dashboard routes and the login page
-export const config = {
-  matcher: ['/dashboard/:path*', '/login'],
-};
+export const config = { matcher: ["/dashboard/:path*", "/login"] };

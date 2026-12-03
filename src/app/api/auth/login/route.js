@@ -1,28 +1,53 @@
-import { NextResponse } from 'next/server';
+import { NextResponse } from "next/server";
+import { ADMIN_SESSION_COOKIE, ADMIN_SESSION_MAX_AGE, createAdminSession, passwordMatches } from "@/lib/adminSession";
+import { clearLoginAttempts, isLoginBlocked, recordFailedLogin } from "@/lib/loginRateLimit";
+import { clientIp, requireSameOrigin } from "@/lib/requestSecurity";
 
-export async function POST(req) {
+export const runtime = "nodejs";
+export const dynamic = "force-dynamic";
+
+const COOKIE_OPTIONS = {
+  httpOnly: true,
+  secure: process.env.NODE_ENV === "production",
+  sameSite: "strict",
+  path: "/",
+  maxAge: ADMIN_SESSION_MAX_AGE,
+};
+
+export async function POST(request) {
+  const originError = requireSameOrigin(request);
+  if (originError) return originError;
+
   try {
-    const { password } = await req.json();
-    
-    // 🔥 Define your dashboard password here (or use .env file)
-    const adminPassword = process.env.ADMIN_PASSWORD;
-
-    if (password === adminPassword) {
-      const response = NextResponse.json({ success: true });
-      
-      // Set a secure HTTP-only cookie that lasts exactly 24 hours (86400 seconds)
-      response.cookies.set('admin_auth', 'true', {
-        httpOnly: true,
-        secure: process.env.NODE_ENV === 'production',
-        maxAge: 60 * 60 * 24, // 1 Day
-        path: '/',
-      });
-      
-      return response;
+    const ip = clientIp(request);
+    const limit = await isLoginBlocked(ip);
+    if (limit.blocked) {
+      return NextResponse.json(
+        { success: false, message: "Too many attempts. Try again later." },
+        { status: 429, headers: { "Retry-After": String(limit.retryAfterSeconds), "Cache-Control": "no-store" } }
+      );
     }
 
-    return NextResponse.json({ success: false, message: "Incorrect password" }, { status: 401 });
+    const body = await request.json().catch(() => null);
+    const password = body?.password;
+    const adminPassword = process.env.ADMIN_PASSWORD;
+    if (typeof adminPassword !== "string" || adminPassword.length === 0) {
+      console.error("ADMIN_PASSWORD is missing");
+      return NextResponse.json({ success: false, message: "Login is unavailable" }, { status: 503 });
+    }
+    if (!(await passwordMatches(password, adminPassword))) {
+      await recordFailedLogin(limit.key);
+      return NextResponse.json({ success: false, message: "Incorrect password" }, { status: 401 });
+    }
+
+    const session = await createAdminSession();
+    await clearLoginAttempts(limit.key);
+    const response = NextResponse.json({ success: true });
+    response.cookies.set(ADMIN_SESSION_COOKIE, session, COOKIE_OPTIONS);
+    response.cookies.set("admin_auth", "", { ...COOKIE_OPTIONS, maxAge: 0 });
+    return response;
   } catch (error) {
+    console.error("Admin login failed", error);
     return NextResponse.json({ success: false, message: "Server error" }, { status: 500 });
   }
 }

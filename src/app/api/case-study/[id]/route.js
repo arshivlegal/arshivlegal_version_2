@@ -1,127 +1,118 @@
 import { NextResponse } from "next/server";
+import { revalidatePath, revalidateTag } from "next/cache";
+import mongoose from "mongoose";
 import connectToDB from "@/lib/dbConnect";
 import CaseStudy from "@/models/CaseStudy";
+import cloudinary from "@/lib/cloudinary";
 import { ApiError } from "@/utils/ApiError";
 import { ApiResponse } from "@/utils/ApiResponse";
-import cloudinary from "@/lib/cloudinary";
-import mongoose from "mongoose";
 import { caseStudyUpdateSchema } from "@/validators/caseStudy.validator";
-import { validateBody } from "@/utils/validateRequest";
+import { getAdminSession, requireAdmin, requireSameOrigin } from "@/lib/requestSecurity";
+import { hasVisibleRichText, sanitizeRichHtml } from "@/lib/richText";
+import { CASE_STUDY_CACHE_TAG } from "@/lib/caseStudyCache";
 
-// GET A SINGLE CASE STUDY (Used for the Edit Form & Public Reader Page)
-export async function GET(req, context) {
-  try {
-    await connectToDB();
-    
-    const params = await context.params;
-    const { id } = params;
+export const runtime = "nodejs";
+export const dynamic = "force-dynamic";
 
-    if (!mongoose.Types.ObjectId.isValid(id)) {
-      return NextResponse.json(new ApiError(400, "Invalid case study ID"), { status: 400 });
-    }
+function jsonError(status, message) {
+  return NextResponse.json(new ApiError(status, message), { status, headers: { "Cache-Control": "no-store" } });
+}
 
-    // We fetch EVERYTHING here, including the heavy 'content' so you can edit it.
-    const caseStudy = await CaseStudy.findById(id).lean();
+async function getId(context) {
+  const { id } = await context.params;
+  return id;
+}
 
-    if (!caseStudy) {
-      return NextResponse.json(new ApiError(404, "Case study not found"), { status: 404 });
-    }
-
-    return NextResponse.json(new ApiResponse(200, caseStudy, "Case study fetched"), { status: 200 });
-
-  } catch (error) {
-    console.error("GET ERROR:", error);
-    return NextResponse.json(new ApiError(500, error.message), { status: 500 });
+function invalidatePublicCaseStudy(...slugs) {
+  revalidateTag(CASE_STUDY_CACHE_TAG, "max");
+  revalidatePath("/case-studies");
+  for (const slug of new Set(slugs.filter(Boolean))) {
+    revalidateTag(`case-study:${slug}`, "max");
+    revalidatePath(`/case-studies/${slug}`);
   }
 }
 
-// UPDATE A CASE STUDY
-export async function PUT(req, context) {
+export async function GET(request, context) {
   try {
+    const id = await getId(context);
+    if (!mongoose.Types.ObjectId.isValid(id)) return jsonError(400, "Invalid case study ID");
+    const isAdmin = Boolean(await getAdminSession(request));
     await connectToDB();
-    
-    const params = await context.params;
-    const { id } = params;
-
-    if (!mongoose.Types.ObjectId.isValid(id)) {
-      return NextResponse.json(new ApiError(400, "Invalid case study ID"), { status: 400 });
-    }
-
-    const body = await req.json();
-    const validated = await validateBody(caseStudyUpdateSchema, body);
-    if (validated instanceof NextResponse) return validated;
-
-    // Strict list of allowed fields to prevent database injection
-    const allowed = [
-      "title", "court", "dateOfJudgment", "overview", "category",
-      "content", "keyTakeaway", "heroImage", "heroImagePublicId", 
-      "isPublished", "slug"
-    ];
-
-    const updates = Object.fromEntries(
-      Object.entries(validated).filter(([k]) => allowed.includes(k))
-    );
-
-    const caseStudy = await CaseStudy.findById(id);
-    if (!caseStudy) {
-      return NextResponse.json(new ApiError(404, "Case study not found"), { status: 404 });
-    }
-
-    // 🔥 SMART CLOUDINARY CLEANUP
-    // If you upload a new hero image, delete the old one from Cloudinary so you don't waste storage space!
-    if (
-      updates.heroImage &&
-      caseStudy.heroImagePublicId &&
-      updates.heroImagePublicId !== caseStudy.heroImagePublicId
-    ) {
-      cloudinary.uploader.destroy(caseStudy.heroImagePublicId).catch(console.error);
-    }
-
-    const updatedCaseStudy = await CaseStudy.findByIdAndUpdate(
-      id,
-      { $set: updates },
-      { new: true, lean: true, runValidators: true }
-    );
-
-    return NextResponse.json(new ApiResponse(200, updatedCaseStudy, "Case study updated"), {
-      status: 200
-    });
-
+    const filter = isAdmin ? { _id: id } : { _id: id, isPublished: true };
+    const caseStudy = await CaseStudy.findOne(filter).lean();
+    if (!caseStudy) return jsonError(404, "Case study not found");
+    // Old records may predate the write-time sanitizer. Never return their raw HTML.
+    caseStudy.content = sanitizeRichHtml(caseStudy.content);
+    return NextResponse.json(new ApiResponse(200, caseStudy, "Case study fetched"));
   } catch (error) {
-    console.error("PUT ERROR:", error);
-    return NextResponse.json(new ApiError(500, error.message), { status: 500 });
+    console.error("Case-study read failed", error);
+    return jsonError(500, "Unable to fetch case study");
   }
 }
 
-// DELETE A CASE STUDY
-export async function DELETE(req, context) {
-  try {
-    await connectToDB();
-    
-    const params = await context.params;
-    const { id } = params;
+export async function PUT(request, context) {
+  const originError = requireSameOrigin(request);
+  if (originError) return originError;
+  const { response } = await requireAdmin(request);
+  if (response) return response;
 
-    if (!mongoose.Types.ObjectId.isValid(id)) {
-      return NextResponse.json(new ApiError(400, "Invalid case study ID"), { status: 400 });
+  try {
+    const id = await getId(context);
+    if (!mongoose.Types.ObjectId.isValid(id)) return jsonError(400, "Invalid case study ID");
+    const parsed = caseStudyUpdateSchema.safeParse(await request.json());
+    if (!parsed.success) return jsonError(400, parsed.error.issues[0]?.message || "Invalid case-study data");
+    const updates = parsed.data;
+    if (Object.hasOwn(updates, "content")) {
+      updates.content = sanitizeRichHtml(updates.content);
+      if (!hasVisibleRichText(updates.content)) return jsonError(400, "Content is required");
     }
 
+    await connectToDB();
+    const existing = await CaseStudy.findById(id);
+    if (!existing) return jsonError(404, "Case study not found");
+    const oldImageId = existing.heroImagePublicId;
+    Object.assign(existing, updates);
+    await existing.save();
+    invalidatePublicCaseStudy(existing.slug);
+
+    if (updates.heroImagePublicId && updates.heroImagePublicId !== oldImageId) {
+      try {
+        await cloudinary.uploader.destroy(oldImageId, { resource_type: "image", invalidate: true });
+      } catch (error) {
+        console.error("Old Cloudinary asset cleanup failed", error);
+      }
+    }
+    return NextResponse.json(new ApiResponse(200, existing, "Case study updated"));
+  } catch (error) {
+    console.error("Case-study update failed", error);
+    return jsonError(500, "Unable to update case study");
+  }
+}
+
+export async function DELETE(request, context) {
+  const originError = requireSameOrigin(request);
+  if (originError) return originError;
+  const { response } = await requireAdmin(request);
+  if (response) return response;
+
+  try {
+    const id = await getId(context);
+    if (!mongoose.Types.ObjectId.isValid(id)) return jsonError(400, "Invalid case study ID");
+    await connectToDB();
     const deleted = await CaseStudy.findByIdAndDelete(id).lean();
-    if (!deleted) {
-      return NextResponse.json(new ApiError(404, "Case study not found"), { status: 404 });
-    }
+    if (!deleted) return jsonError(404, "Case study not found");
+    invalidatePublicCaseStudy(deleted.slug);
 
-    // 🔥 SMART CLOUDINARY CLEANUP
-    // Delete the image from Cloudinary when the case study is deleted
     if (deleted.heroImagePublicId) {
-      cloudinary.uploader.destroy(deleted.heroImagePublicId).catch(console.error);
+      try {
+        await cloudinary.uploader.destroy(deleted.heroImagePublicId, { resource_type: "image", invalidate: true });
+      } catch (error) {
+        console.error("Cloudinary asset cleanup failed", error);
+      }
     }
-
-    return NextResponse.json(new ApiResponse(200, deleted, "Case study deleted"), {
-      status: 200
-    });
-
+    return NextResponse.json(new ApiResponse(200, deleted, "Case study deleted"));
   } catch (error) {
-    console.error("DELETE ERROR:", error);
-    return NextResponse.json(new ApiError(500, error.message), { status: 500 });
+    console.error("Case-study delete failed", error);
+    return jsonError(500, "Unable to delete case study");
   }
 }

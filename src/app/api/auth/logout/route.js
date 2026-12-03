@@ -1,14 +1,15 @@
-import { NextResponse } from 'next/server';
+import { NextResponse } from "next/server";
+import { ADMIN_SESSION_COOKIE } from "@/lib/adminSession";
+import { requireSameOrigin } from "@/lib/requestSecurity";
 
-export async function POST() {
+export const runtime = "nodejs";
+
+export async function POST(request) {
+  const originError = requireSameOrigin(request);
+  if (originError) return originError;
   const response = NextResponse.json({ success: true });
-  
-  // Instantly destroy the cookie to lock the dashboard
-  response.cookies.set('admin_auth', '', {
-    httpOnly: true,
-    expires: new Date(0), // Expire immediately
-    path: '/',
-  });
-  
+  const options = { httpOnly: true, secure: process.env.NODE_ENV === "production", sameSite: "strict", path: "/", maxAge: 0 };
+  response.cookies.set(ADMIN_SESSION_COOKIE, "", options);
+  response.cookies.set("admin_auth", "", options);
   return response;
 }

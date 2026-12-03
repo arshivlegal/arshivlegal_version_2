@@ -1,109 +1,126 @@
 import { NextResponse } from "next/server";
+import { revalidatePath, revalidateTag } from "next/cache";
+import slugify from "slugify";
 import connectToDB from "@/lib/dbConnect";
-import CaseStudy from "@/models/CaseStudy"; 
+import CaseStudy from "@/models/CaseStudy";
 import { ApiResponse } from "@/utils/ApiResponse";
 import { ApiError } from "@/utils/ApiError";
-import { validateBody } from "@/utils/validateRequest";
+import { getAdminSession, requireAdmin, requireSameOrigin } from "@/lib/requestSecurity";
 import { caseStudyCreateSchema } from "@/validators/caseStudy.validator";
+import { hasVisibleRichText, sanitizeRichHtml } from "@/lib/richText";
+import { CASE_STUDY_CACHE_TAG } from "@/lib/caseStudyCache";
 
-export async function OPTIONS() {
-  return NextResponse.json({}, { status: 200 });
+export const runtime = "nodejs";
+export const dynamic = "force-dynamic";
+
+function jsonError(status, message) {
+  return NextResponse.json(new ApiError(status, message), { status, headers: { "Cache-Control": "no-store" } });
 }
 
-// GET ALL CASE STUDIES (Used for Dashboard List & Public Frontend)
-export async function GET(req) {
+function integerParameter(value, fallback, maximum) {
+  if (value === null) return fallback;
+  if (!/^\d+$/.test(value)) return fallback;
+  const number = Number(value);
+  return Number.isSafeInteger(number) && number > 0 ? Math.min(number, maximum) : fallback;
+}
+
+function textSearch(value) {
+  // MongoDB text search, rather than a user-controlled RegExp. Restrict its mini-language too.
+  return value.replace(/[^\p{L}\p{N}\s]/gu, " ").replace(/\s+/g, " ").trim().slice(0, 100);
+}
+
+async function uniqueSlug(title) {
+  const base = slugify(title, { lower: true, strict: true, trim: true }) || "case-study";
+  for (let suffix = 0; suffix < 100; suffix += 1) {
+    const slug = suffix === 0 ? base : `${base}-${suffix}`;
+    // The unique index remains the source of truth for concurrent writers.
+    if (!(await CaseStudy.exists({ slug }))) return slug;
+  }
+  throw new ApiError(409, "Could not allocate a unique URL slug");
+}
+
+function invalidatePublicCaseStudy(slug) {
+  revalidateTag(CASE_STUDY_CACHE_TAG, "max");
+  revalidateTag(`${process.env.USE_TEST_COLLECTIONS === "true" ? "test" : "live"}:case-study:${slug}`, "max");
+  revalidatePath("/case-studies");
+  revalidatePath(`/case-studies/${slug}`);
+}
+
+export async function OPTIONS() {
+  return new NextResponse(null, { status: 204, headers: { Allow: "GET, POST, OPTIONS" } });
+}
+
+// Unauthenticated callers can only see published summary fields. A verified admin session
+// preserves the existing dashboard list behavior and can see publication state/drafts.
+export async function GET(request) {
   try {
     await connectToDB();
+    const searchParams = new URL(request.url).searchParams;
+    const page = integerParameter(searchParams.get("page"), 1, 10_000);
+    const limit = integerParameter(searchParams.get("limit"), 10, 50);
+    const category = searchParams.get("category")?.trim() || "";
+    const query = textSearch(searchParams.get("query") || "");
+    const isAdmin = Boolean(await getAdminSession(request));
+    const filter = isAdmin ? {} : { isPublished: true };
 
-    const { searchParams } = new URL(req.url);
-    const query = searchParams.get("query") || "";
-    const category = searchParams.get("category") || "";
-    const page = parseInt(searchParams.get("page")) || 1;
-    const limit = Math.min(50, parseInt(searchParams.get("limit")) || 10);
-    const skip = (page - 1) * limit;
-    const publishedParam = searchParams.get("published");
+    if (isAdmin && searchParams.get("published") === "true") filter.isPublished = true;
+    if (isAdmin && searchParams.get("published") === "false") filter.isPublished = false;
+    if (category) filter.category = category.slice(0, 80);
+    if (query) filter.$text = { $search: query };
 
-    const filter = {};
-    if (publishedParam === "true") filter.isPublished = true;
-    if (category) filter.category = category;
-
-    // Search function looks across title, court, and overview
-    if (query && query.trim()) {
-      const searchRegex = new RegExp(query.trim(), "i"); 
-      filter.$or = [
-        { title: searchRegex }, { court: searchRegex },
-        { overview: searchRegex }, { category: searchRegex }, { keyTakeaway: searchRegex }
-      ];
-    }
-
-    // We don't fetch the heavy 'content' (full judgment) here to keep the API blazing fast!
     const projection = {
       title: 1, court: 1, dateOfJudgment: 1, overview: 1, category: 1,
       slug: 1, heroImage: 1, isPublished: 1, createdAt: 1,
     };
+    const [caseStudies, total] = await Promise.all([
+      CaseStudy.find(filter, projection)
+        .sort(query ? { score: { $meta: "textScore" }, dateOfJudgment: -1 } : { dateOfJudgment: -1 })
+        .skip((page - 1) * limit)
+        .limit(limit)
+        .lean(),
+      CaseStudy.countDocuments(filter),
+    ]);
 
-    const caseStudies = await CaseStudy.find(filter, projection)
-      .sort({ dateOfJudgment: -1 }) // Sorted by actual judgment date instead of upload date!
-      .skip(skip)
-      .limit(limit)
-      .lean();
-
-    const total = await CaseStudy.countDocuments(filter);
-
-    return NextResponse.json(
-      new ApiResponse(200, {
-        count: caseStudies.length, total, currentPage: page,
-        totalPages: Math.ceil(total / limit), caseStudies,
-        searchQuery: query || null, categoryFilter: category || null,
-      }),
-      { status: 200 }
-    );
+    return NextResponse.json(new ApiResponse(200, {
+      count: caseStudies.length,
+      total,
+      currentPage: page,
+      totalPages: Math.ceil(total / limit),
+      caseStudies,
+      searchQuery: query || null,
+      categoryFilter: category || null,
+    }));
   } catch (error) {
-    return NextResponse.json(new ApiError(500, error.message), { status: 500 });
+    console.error("Case-study list failed", error);
+    return jsonError(500, "Unable to fetch case studies");
   }
 }
 
-// CREATE A NEW CASE STUDY (Used by the Dashboard Form)
-export async function POST(req) {
+export async function POST(request) {
+  const originError = requireSameOrigin(request);
+  if (originError) return originError;
+  const { response } = await requireAdmin(request);
+  if (response) return response;
+
   try {
+    const body = await request.json();
+    const parsed = caseStudyCreateSchema.safeParse(body);
+    if (!parsed.success) return jsonError(400, parsed.error.issues[0]?.message || "Invalid case-study data");
+
+    const data = parsed.data;
+    const content = sanitizeRichHtml(data.content);
+    if (!hasVisibleRichText(content)) return jsonError(400, "Content is required");
+
     await connectToDB();
-    const body = await req.json();
-    
-    // 1. Validate incoming data using your secure Zod schema
-    const validated = await validateBody(caseStudyCreateSchema, body);
-    if (validated instanceof NextResponse) return validated; // Stops if validation fails
-
-    const { 
-      title, court, dateOfJudgment, overview, category, 
-      content, keyTakeaway, heroImage, heroImagePublicId, isPublished 
-    } = validated;
-
-    if (!title?.trim() || !court?.trim() || !content?.trim()) {
-      throw new ApiError(400, "Title, court, and content are required");
-    }
-
-    // 2. 🔥 AUTO-GENERATE SEO SLUG FROM TITLE
-    let baseSlug = title
-      .toLowerCase()
-      .replace(/[^a-z0-9]+/g, '-') 
-      .replace(/(^-|-$)+/g, ''); 
-
-    let slug = baseSlug;
-    let counter = 1;
-    // Check if a case with this exact slug already exists (e.g. two cases named "State v John")
-    while (await CaseStudy.findOne({ slug })) {
-      slug = `${baseSlug}-${counter}`;
-      counter++;
-    }
-
-    // 3. SAVE TO DATABASE
-    const caseStudy = await CaseStudy.create({
-      title, court, dateOfJudgment, overview, category, content, keyTakeaway, 
-      slug, heroImage, heroImagePublicId, isPublished
-    });
+    const slug = await uniqueSlug(data.title);
+    const caseStudy = await CaseStudy.create({ ...data, content, slug });
+    invalidatePublicCaseStudy(slug);
 
     return NextResponse.json(new ApiResponse(201, caseStudy, "Case study created successfully"), { status: 201 });
   } catch (error) {
-    return NextResponse.json(new ApiError(error.statusCode || 500, error.message), { status: error.statusCode || 500 });
+    console.error("Case-study create failed", error);
+    if (error?.code === 11000) return jsonError(409, "A case study with that URL already exists; please submit again");
+    if (error instanceof ApiError) return jsonError(error.statusCode, error.message);
+    return jsonError(500, "Unable to create case study");
   }
 }

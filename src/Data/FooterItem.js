@@ -4,8 +4,7 @@ export const footerItem = [
     subItem: [
       { label: "Home", link: "/" },
       { label: "About Us", link: "/about" },
-      { label: "Contact", link: "/contact" },
-    ],
+        ],
     footerlInk: {
       privacy: {
         label: "Privacy Policy",

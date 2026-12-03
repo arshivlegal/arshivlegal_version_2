@@ -26,10 +26,10 @@ export default function ResourceCard({
           </span>
 
           <div className="flex w-full flex-col gap-3">
-            <h3 className="heading-h6 font-semibold text-[var(--accent-main)]">
+            <h3 className="body-default font-semibold text-[var(--accent-main)]">
               {title}
             </h3>
-            <p className="body-default font-normal text-[var(--text-main)]">
+            <p className="watermark font-normal text-[var(--text-main)]">
               {description}
             </p>
           </div>

@@ -6,6 +6,7 @@ import { getOrganizationSchema } from "@/utils/schema";
 import Navbar from "@/components/Navbar";
 import Footer from "@/components/Footer";
 import DisclaimerGate from "@/components/Disclaimer";
+import Script from "next/script";
 
 // --------------------------------SEO----------------------------------------
 
@@ -75,15 +76,26 @@ export default function RootLayout({ children }) {
   return (
     <html lang="en-IN" suppressHydrationWarning>
       <body className={`${Primary.variable} ${Secondary.variable} antialiased`}>
-        
+        {/* 🔥 Google Tag (Unified Analytics Container) */}
+        <Script
+          src="https://www.googletagmanager.com/gtm.js?id=GTM-5KKBSCNS"
+          strategy="afterInteractive"
+        />
+        <Script id="google-tag-init" strategy="afterInteractive">
+          {`
+            window.dataLayer = window.dataLayer || [];
+            function gtag(){dataLayer.push(arguments);}
+            gtag('js', new Date());
+          `}
+        </Script>
+
         {/* 🔥 Global Organization Schema - Appears on every page to build massive Google Authority */}
         <JsonLd data={getOrganizationSchema()} />
-        
+
         <DisclaimerGate />
         <Navbar />
         {children}
         <Footer />
-        
       </body>
     </html>
   );
