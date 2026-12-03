@@ -1,129 +1,75 @@
 "use client";
-import React, { useState } from "react";
-import { useRouter } from "next/navigation";
+
+import { useState } from "react";
+import Link from "next/link";
 import { Calendar, ArrowLeft, Share2 } from "lucide-react";
 import Image from "next/image";
 
-export default function BlogContentPage({ blog }) {
-  const router = useRouter();
+export default function BlogContentPage({ blog, formattedDate, children }) {
   const [showCopied, setShowCopied] = useState(false);
 
-  const handleShare = async () => {
-    const shareUrl = `${window.location.origin}/blogs/${blog._id}`;
+  async function copyToClipboard(text) {
+    await navigator.clipboard.writeText(text);
+    setShowCopied(true);
+    setTimeout(() => setShowCopied(false), 2000);
+  }
 
+  async function handleShare() {
+    const shareUrl = `${window.location.origin}/blogs/${blog.slug || blog.id}`;
     if (navigator.share) {
       try {
-        await navigator.share({
-          title: blog.title,
-          text: blog.description || blog.title,
-          url: shareUrl,
-        });
-      } catch (err) {
-        if (err.name !== "AbortError") copyToClipboard(shareUrl);
+        await navigator.share({ title: blog.title, text: blog.description || blog.title, url: shareUrl });
+        return;
+      } catch (error) {
+        if (error?.name === "AbortError") return;
       }
-    } else {
-      copyToClipboard(shareUrl);
     }
-  };
-
-  const copyToClipboard = (text) => {
-    navigator.clipboard.writeText(text).then(() => {
-      setShowCopied(true);
-      setTimeout(() => setShowCopied(false), 2000);
-    });
-  };
+    try {
+      await copyToClipboard(shareUrl);
+    } catch {
+      // Some older or insecure browser contexts deny clipboard access.
+      window.prompt("Copy this link:", shareUrl);
+    }
+  }
 
   return (
-    <main className="w-full min-h-screen bg-background mt-18 pb-24">
-      {/* ===== HEADER SECTION ===== */}
-      <div className="max-w-5xl mx-auto flex flex-col gap-4 px-4 sm:px-6 md:px-12 lg:px-0 py-s32">
-        
-        {/* Back Button */}
-        <button
-          onClick={() => router.push("/blogs")}
-          className="inline-flex items-center gap-2 text-accent-main hover:text-accent-dark transition-colors group hover:underline hover:cursor-pointer"
-        >
-          <ArrowLeft className="w-4 h-4 group-hover:-translate-x-1 transition-transform" />
+    <main className="mt-18 min-h-screen w-full bg-background pb-24">
+      <div className="mx-auto flex max-w-5xl flex-col gap-4 px-4 py-s32 sm:px-6 md:px-12 lg:px-0">
+        <Link href="/blogs" className="group inline-flex items-center gap-2 text-accent-main transition-colors hover:text-accent-dark hover:underline">
+          <ArrowLeft className="h-4 w-4 transition-transform group-hover:-translate-x-1" />
           Back to Blogs
-        </button>
-
-        {/* Title */}
-        <h1 className="hero-h1 text-primary-main break-words">
-          {blog.title}
-        </h1>
-
-        {/* Description Box */}
+        </Link>
+        <h1 className="hero-h1 break-words text-primary-main">{blog.title}</h1>
         {blog.description && (
-          <div className="my-s8 p-s16 sm:p-s20 md:p-s24 bg-secondary-main/30 border-l-4 border-accent-main rounded-r8">
-            <p className="text-secondary text-sm sm:text-base leading-relaxed">
-              {blog.description}
-            </p>
+          <div className="my-s8 rounded-r8 border-l-4 border-accent-main bg-secondary-main/30 p-s16 sm:p-s20 md:p-s24">
+            <p className="text-sm leading-relaxed text-secondary sm:text-base">{blog.description}</p>
           </div>
         )}
-
-        {/* Category + Meta */}
-        <div className="flex flex-col sm:flex-row sm:justify-between sm:items-center gap-3 sm:gap-0">
-          {/* Category */}
+        <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between sm:gap-0">
           {blog.category && (
-            <div className="body-default px-s12 py-s6 sm:px-s16 sm:py-s8 text-main text-sm sm:text-base">
-              <span className="text-accent-main font-semibold">Category: </span>
-              {blog.category}
+            <div className="body-default px-s12 py-s6 text-sm text-main sm:px-s16 sm:py-s8 sm:text-base">
+              <span className="font-semibold text-accent-main">Category: </span>{blog.category}
             </div>
           )}
-
-          {/* Date + Share */}
-          <div className="flex items-center gap-s16 sm:gap-s24 text-sm sm:text-base">
-            <div className="flex items-center gap-s6">
-              <Calendar className="w-4 h-4" />
-              <span>
-                {new Date(blog.createdAt).toLocaleDateString("en-US", {
-                  year: "numeric",
-                  month: "long",
-                  day: "numeric",
-                })}
-              </span>
-            </div>
-
-            <button
-              onClick={handleShare}
-              className="flex items-center gap-s8 text-accent-main hover:text-accent-dark hover:scale-105 active:scale-95 transition-all"
-            >
-              <Share2 className="w-4 h-4" />
+          <div className="flex items-center gap-s16 text-sm sm:gap-s24 sm:text-base">
+            <div className="flex items-center gap-s6"><Calendar className="h-4 w-4" /><span>{formattedDate}</span></div>
+            <button type="button" onClick={handleShare} className="flex items-center gap-s8 text-accent-main transition-all hover:scale-105 hover:text-accent-dark active:scale-95">
+              <Share2 className="h-4 w-4" />
               <span className="body-small">{showCopied ? "Copied!" : "Share"}</span>
             </button>
           </div>
         </div>
       </div>
-
-      {/* ===== DIVIDER ===== */}
-      <div className="h-[1px] max-w-5xl mx-auto bg-accent-main/40 rounded-full"></div>
-
-      {/* ===== CONTENT SECTION ===== */}
-      <div className="max-w-5xl mx-auto px-4 sm:px-6 md:px-12 lg:px-0 py-s24">
-        
-        {/* Thumbnail */}
+      <div className="mx-auto h-px max-w-5xl rounded-full bg-accent-main/40" />
+      <div className="mx-auto max-w-5xl px-4 py-s24 sm:px-6 md:px-12 lg:px-0">
         {blog.thumbnail && (
-          <Image
-            src={blog.thumbnail}
-            alt={blog.title}
-            width={1200}
-            height={800}
-            className="w-full aspect-video object-cover rounded-xl shadow-xl mb-12"
-          />
+          <Image src={blog.thumbnail} alt={blog.title} width={1200} height={800} priority className="mb-12 aspect-video w-full rounded-xl object-cover shadow-xl" />
         )}
-
-        {/* Blog Content (TinyMCE Rich Text) - 🔥 FIXED STYLING AND HYDRATION */}
-        <section
-          className="rich-text-content animate-fadeIn py-s24"
-          dangerouslySetInnerHTML={{ __html: blog.content }}
-          suppressHydrationWarning={true}
-        />
-
-        {/* Footer Note */}
-        <div className="max-w-5xl mx-auto mt-20">
-          <div className="h-[1px] bg-accent-main/40 rounded-full"></div>
-          <div className="py-s24 max-w-xl mx-auto text-center">
-            <p className="body-small text-secondary text-sm sm:text-base leading-relaxed mt-6">
+        {children}
+        <div className="mx-auto mt-20 max-w-5xl">
+          <div className="h-px rounded-full bg-accent-main/40" />
+          <div className="mx-auto max-w-xl py-s24 text-center">
+            <p className="body-small mt-6 text-sm leading-relaxed text-secondary sm:text-base">
               Understanding develops through shared ideas. This content aims to simplify without losing depth. Learning is always a work in progress.
             </p>
           </div>

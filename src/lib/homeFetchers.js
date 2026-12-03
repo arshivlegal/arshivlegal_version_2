@@ -1,228 +1,80 @@
-// src/lib/homeFetchers.js
+import { unstable_cache } from "next/cache";
 import dbConnect from "@/lib/dbConnect";
 import Blog from "@/models/Blog";
 import CaseStudy from "@/models/CaseStudy";
 import DailyContent from "@/models/DailyContent";
 import Article from "@/models/Article";
-import StudyMaterial from "@/models/StudyMaterial"; // 🔥 UNCOMMENTED
+import StudyMaterial from "@/models/StudyMaterial";
 
-// Calculates read time instantly from the content text
-function calculateReadTime(content) {
-  if (!content) return 1;
-  const plainText = content.replace(/<[^>]+>/g, '');
-  const wordCount = plainText.split(/\s+/).filter(word => word.length > 0).length;
-  return Math.max(1, Math.ceil(wordCount / 200));
+const CACHE_NAMESPACE = process.env.USE_TEST_COLLECTIONS === "true" ? "test" : "live";
+const HOME_TAG = `${CACHE_NAMESPACE}:home`;
+const HOME_CACHE_TAGS = [
+  HOME_TAG,
+  `${CACHE_NAMESPACE}:blogs`,
+  `${CACHE_NAMESPACE}:case-studies`,
+  `${CACHE_NAMESPACE}:articles`,
+  `${CACHE_NAMESPACE}:daily-insights`,
+  `${CACHE_NAMESPACE}:study-materials`,
+];
+
+function formatDate(value) {
+  return new Date(value).toLocaleDateString("en-US", { month: "long", day: "numeric", year: "numeric" });
 }
 
-export async function getLatestBlogs() {
+function mapBlog(blog) {
+  const tags = Array.isArray(blog.tags) && blog.tags.length ? blog.tags : [blog.category || "General"];
+  return { id: blog._id.toString(), type: "Blog", tags: [...tags, "Blog"], title: blog.title, description: blog.description || "", image: blog.thumbnail || "/images/default-blog.webp", href: `/blogs/${blog.slug}`, meta: `${blog.category || "General"} • ${blog.duration || 1} min read` };
+}
+function mapCaseStudy(caseStudy) {
+  return { id: caseStudy._id.toString(), type: "Case Study", tags: [caseStudy.category || "Case Study", "Case Study", caseStudy.court].filter(Boolean), title: caseStudy.title, description: caseStudy.overview || "", image: caseStudy.heroImage || "/images/default-case.webp", href: `/case-studies/${caseStudy.slug}`, meta: `${caseStudy.category || "IP Law"} • ${caseStudy.court || "Court"}` };
+}
+function mapDailyInsight(insight) {
+  return { id: insight._id.toString(), type: "Daily Insight", tags: [insight.platform || "Insight", "Insight", "Video"], title: insight.title, description: insight.description || "", image: insight.thumbnail || "/images/default-daily.webp", href: insight.externalLink, isExternal: true };
+}
+function mapArticle(article) {
+  return { id: article._id.toString(), type: "Article", tags: [article.category || "Article", "Article", article.author].filter(Boolean), title: article.title, description: article.excerpt || "", image: article.thumbnail || "/images/default-article.webp", href: `/articles/${article.slug}`, date: formatDate(article.dateOfPublishing || article.createdAt) };
+}
+function mapStudyMaterial(material) {
+  return { id: material._id.toString(), type: "Knowledge Hub", tags: [material.category || "Resource", "PDF", "Resource"], title: material.title, description: material.description || "", date: formatDate(material.dateOfPublishing || material.createdAt), buttonText: "View PDF", pdfUrl: material.pdfUrl, isPdf: true, href: "/knowledge-hub" };
+}
+
+async function loadHomeData() {
   try {
     await dbConnect();
-    const blogs = await Blog.find({}).sort({ createdAt: -1 }).limit(3).lean();
-    
-    return blogs.map((blog) => {
-      const readTime = blog.duration || calculateReadTime(blog.content);
-      return {
-        id: blog._id.toString(),
-        tags: blog.tags || [blog.category || "General"],
-        title: blog.title,
-        description: blog.description,
-        meta: `${blog.category || "General"} • ${readTime} min read`,
-        image: blog.thumbnail || "/images/default-blog.webp",
-        href: `/blogs/${blog.slug || blog._id.toString()}`,
-      };
-    });
+    // Eight records per type are enough for Hero suggestions and cover the three/four cards shown below.
+    const [blogs, caseStudies, dailyInsights, articles, materials] = await Promise.all([
+      Blog.find({ isPublished: true }).select("title slug description category tags thumbnail duration createdAt").sort({ createdAt: -1 }).limit(8).lean(),
+      CaseStudy.find({ isPublished: true }).select("title slug overview category court heroImage dateOfJudgment createdAt").sort({ dateOfJudgment: -1 }).limit(8).lean(),
+      DailyContent.find({ isPublished: true }).select("title platform description externalLink thumbnail createdAt").sort({ createdAt: -1 }).limit(8).lean(),
+      Article.find({ isPublished: true }).select("title slug author dateOfPublishing category excerpt thumbnail createdAt").sort({ dateOfPublishing: -1 }).limit(8).lean(),
+      StudyMaterial.find({ isPublished: true }).select("title description dateOfPublishing category pdfUrl createdAt").sort({ dateOfPublishing: -1 }).limit(8).lean(),
+    ]);
+    const mappedBlogs = blogs.map(mapBlog);
+    const mappedCases = caseStudies.map(mapCaseStudy);
+    const mappedDaily = dailyInsights.map(mapDailyInsight);
+    const mappedArticles = articles.map(mapArticle);
+    const mappedMaterials = materials.map(mapStudyMaterial);
+    return {
+      latestBlogs: mappedBlogs.slice(0, 3),
+      latestCaseStudies: mappedCases.slice(0, 4),
+      latestDailyContent: mappedDaily.slice(0, 4),
+      latestArticles: mappedArticles.slice(0, 3),
+      latestStudyMaterials: mappedMaterials.slice(0, 10),
+      searchData: [...mappedBlogs, ...mappedCases, ...mappedDaily, ...mappedArticles, ...mappedMaterials],
+    };
   } catch (error) {
-    return []; 
+    console.error("Homepage data fetch failed", error);
+    return { latestBlogs: [], latestCaseStudies: [], latestDailyContent: [], latestArticles: [], latestStudyMaterials: [], searchData: [] };
   }
 }
 
-export async function getLatestCaseStudies() {
-  try {
-    await dbConnect();
-    const cases = await CaseStudy.find({ isPublished: true })
-      .sort({ dateOfJudgment: -1 }) 
-      .limit(3)
-      .lean();
-    
-    return cases.map((c) => ({
-      id: c._id.toString(),
-      tags: [c.category || "Case Study"],
-      title: c.title,
-      description: c.overview,
-      meta: `${c.category || "IP Law"} • ${c.court}`,
-      image: c.heroImage || "/images/default-case.webp", 
-      href: `/case-studies/${c.slug || c._id.toString()}`,
-    }));
-  } catch (error) {
-    return []; 
-  }
-}
+export const getHomeData = unstable_cache(loadHomeData, [`${CACHE_NAMESPACE}:homepage-data`], { revalidate: 60 * 60, tags: HOME_CACHE_TAGS });
 
-export async function getLatestDailyContent() {
-  try {
-    await dbConnect();
-    const content = await DailyContent.find({ isPublished: true })
-      .sort({ createdAt: -1 }) 
-      .limit(4)
-      .lean();
-    
-    return content.map((c) => ({
-      id: c._id.toString(),
-      tags: [c.platform || "Update"],
-      title: c.title,
-      description: c.description,
-      image: c.thumbnail || "/images/default-daily.webp", 
-      href: c.externalLink,
-      isExternal: true,
-    }));
-  } catch (error) {
-    console.error("Failed to fetch daily content:", error);
-    return []; 
-  }
-}
-
-export async function getLatestArticles() {
-  try {
-    await dbConnect();
-    const articles = await Article.find({ isPublished: true })
-      .sort({ dateOfPublishing: -1 }) 
-      .limit(3)
-      .lean();
-    
-    return articles.map((a) => {
-      const dateToUse = a.dateOfPublishing ? new Date(a.dateOfPublishing) : new Date(a.createdAt);
-      const formattedDate = dateToUse.toLocaleDateString("en-US", {
-        month: "long",
-        day: "numeric",
-        year: "numeric",
-      });
-
-      return {
-        id: a._id.toString(),
-        tags: [a.category || "Article"],
-        title: a.title,
-        description: a.excerpt,
-        image: a.thumbnail || "/images/default-article.webp", 
-        href: `/articles/${a.slug || a._id.toString()}`,
-        date: formattedDate, 
-      };
-    });
-  } catch (error) {
-    console.error("Failed to fetch latest articles:", error);
-    return [];
-  }
-}
-
-// 🔥 LIVE STUDY MATERIALS / KNOWLEDGE HUB HOMEPAGE FETCHER
-export async function getLatestStudyMaterials() {
-  try {
-    await dbConnect();
-    const materials = await StudyMaterial.find({ isPublished: true })
-      .sort({ dateOfPublishing: -1 })
-      .limit(4)
-      .lean();
-    
-    return materials.map((m) => {
-      const dateToUse = m.dateOfPublishing ? new Date(m.dateOfPublishing) : new Date(m.createdAt);
-      const formattedDate = dateToUse.toLocaleDateString("en-US", {
-        month: "long",
-        day: "numeric",
-        year: "numeric",
-      });
-
-      return {
-        id: m._id.toString(),
-        tags: [m.category || "Resource"],
-        date: formattedDate,
-        title: m.title,
-        description: m.description,
-        buttonText: "Download PDF",
-        pdfUrl: m.pdfUrl,
-        isPdf: true,
-      };
-    });
-  } catch (error) {
-    console.error("Failed to fetch study materials:", error);
-    return [];
-  }
-}
-
-// Global search data for the Search Bar (Now covers all 5 modules!)
-export async function getGlobalSearchData() {
-  try {
-    await dbConnect();
-    
-    // 1. Blogs
-    const liveBlogs = await Blog.find({}).sort({ createdAt: -1 }).lean();
-    const mappedBlogs = liveBlogs.map((blog) => ({
-      id: blog._id.toString(),
-      type: "Blog",
-      tags: [...(blog.tags || []), "Blog"],
-      title: blog.title,
-      description: blog.description,
-      image: blog.thumbnail,
-      href: `/blogs/${blog.slug || blog._id.toString()}`,
-    }));
-
-    // 2. Case Studies
-    const liveCaseStudies = await CaseStudy.find({ isPublished: true }).sort({ dateOfJudgment: -1 }).lean();
-    const mappedCaseStudies = liveCaseStudies.map((c) => ({
-      id: c._id.toString(),
-      type: "Case Study",
-      tags: [c.category, "Case Study", c.court],
-      title: c.title,
-      description: c.overview,
-      image: c.heroImage,
-      href: `/case-studies/${c.slug || c._id.toString()}`,
-    }));
-
-    // 3. Daily Content / Insights
-    const liveDaily = await DailyContent.find({ isPublished: true }).sort({ createdAt: -1 }).lean();
-    const mappedDaily = liveDaily.map((d) => ({
-      id: d._id.toString(),
-      type: "Daily Insight",
-      tags: [d.platform, "Insight", "Video"],
-      title: d.title,
-      description: d.description,
-      image: d.thumbnail,
-      href: d.externalLink,
-      isExternal: true,
-    }));
-
-    // 4. Articles
-    const liveArticles = await Article.find({ isPublished: true }).sort({ dateOfPublishing: -1 }).lean();
-    const mappedArticles = liveArticles.map((a) => ({
-      id: a._id.toString(),
-      type: "Article",
-      tags: [a.category, "Article", a.author],
-      title: a.title,
-      description: a.excerpt,
-      image: a.thumbnail,
-      href: `/articles/${a.slug || a._id.toString()}`,
-    }));
-
-    // 5. Knowledge Hub / Study Materials
-    const liveMaterials = await StudyMaterial.find({ isPublished: true }).sort({ dateOfPublishing: -1 }).lean();
-    const mappedMaterials = liveMaterials.map((m) => ({
-      id: m._id.toString(),
-      type: "Knowledge Hub",
-      tags: [m.category, "PDF", "Resource"],
-      title: m.title,
-      description: m.description,
-      pdfUrl: m.pdfUrl,
-      isPdf: true,
-      href: "/knowledge-hub",
-    }));
-
-    return [
-      ...mappedBlogs, 
-      ...mappedCaseStudies, 
-      ...mappedDaily, 
-      ...mappedArticles, 
-      ...mappedMaterials
-    ];
-  } catch (error) {
-    console.error("Global search error:", error);
-    return [];
-  }
-}
+// Kept for compatibility with any remaining imports. The home route should call getHomeData once.
+export async function getLatestBlogs() { return (await getHomeData()).latestBlogs; }
+export async function getLatestCaseStudies() { return (await getHomeData()).latestCaseStudies; }
+export async function getLatestDailyContent() { return (await getHomeData()).latestDailyContent; }
+export async function getLatestArticles() { return (await getHomeData()).latestArticles; }
+export async function getLatestStudyMaterials() { return (await getHomeData()).latestStudyMaterials; }
+export async function getGlobalSearchData() { return (await getHomeData()).searchData; }
+export const HOME_CACHE_TAG = HOME_TAG;

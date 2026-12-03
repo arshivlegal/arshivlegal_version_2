@@ -1,152 +1,51 @@
-import dbConnect from "@/lib/dbConnect";
-import Article from "@/models/Article";
 import { notFound } from "next/navigation";
-import ArticleContentClient from "./ArticleContentClient"; 
+import ArticleContentClient from "./ArticleContentClient";
+import ArticleRichText from "./ArticleRichText";
 import { SEO_CONFIG } from "@/lib/seo-config";
 import JsonLd from "@/components/JsonLd";
 import { canonicalize } from "@/utils/canonical";
 import { getBreadcrumbSchema, getOrganizationSchema } from "@/utils/schema";
+import { getPublishedArticle, getPublishedArticleSlugs } from "@/lib/articleCache";
 
-// 🔥 MATH HELPER: Calculates read time instantly from the content text
+export const revalidate = 3600;
+export const dynamicParams = true;
+
 function calculateReadTime(content) {
-  if (!content) return 1;
-  const plainText = content.replace(/<[^>]+>/g, '');
-  const wordCount = plainText.split(/\s+/).filter(word => word.length > 0).length;
-  return Math.max(1, Math.ceil(wordCount / 200));
+  const text = String(content || "").replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
+  return Math.max(1, Math.ceil(text.split(" ").filter(Boolean).length / 200));
 }
 
-//----------------------------------------------------------
-// 🔥 AUTOMATIC SEO FOR EVERY DYNAMIC ARTICLE
-//----------------------------------------------------------
+export async function generateStaticParams() {
+  const articles = await getPublishedArticleSlugs();
+  return articles.map(({ slug }) => ({ slug }));
+}
+
 export async function generateMetadata({ params }) {
   const { slug } = await params;
-  await dbConnect();
-  const article = await Article.findOne({ slug }).lean();
-
+  const article = await getPublishedArticle(slug);
   if (!article) return { title: "Article Not Found" };
-
-  const articleUrl = canonicalize(`/articles/${slug}`);
-
+  const articleUrl = canonicalize(`/articles/${article.slug}`);
   return {
     title: `${article.title} | ${SEO_CONFIG.siteName}`,
     description: article.excerpt,
-    alternates: {
-      canonical: articleUrl,
-    },
-    // Dynamically inject the article's category as a keyword, plus your IPR base
-    keywords: [
-      article.category,
-      "Intellectual Property Rights",
-      "IPR law India",
-      "Arshiv Legal articles",
-      article.author
-    ],
-    openGraph: {
-      title: article.title,
-      description: article.excerpt,
-      url: articleUrl,
-      siteName: SEO_CONFIG.siteName,
-      type: "article",
-      publishedTime: article.dateOfPublishing || article.createdAt,
-      authors: [article.author],
-      images: [
-        {
-          url: article.thumbnail || "/og-default.jpg",
-          width: 1200,
-          height: 630,
-          alt: article.title,
-        },
-      ],
-    },
-    twitter: {
-      card: "summary_large_image",
-      title: article.title,
-      description: article.excerpt,
-      images: [article.thumbnail || "/og-default.jpg"],
-    },
+    alternates: { canonical: articleUrl },
+    keywords: [article.category, "Intellectual Property Rights", "IPR law India", "Arshiv Legal articles", article.author].filter(Boolean),
+    openGraph: { title: article.title, description: article.excerpt, url: articleUrl, siteName: SEO_CONFIG.siteName, type: "article", publishedTime: article.dateOfPublishing || article.createdAt, modifiedTime: article.updatedAt || article.createdAt, authors: article.author ? [article.author] : [], images: [{ url: article.thumbnail || "/og-default.jpg", width: 1200, height: 630, alt: article.title }] },
+    twitter: { card: "summary_large_image", title: article.title, description: article.excerpt, images: [article.thumbnail || "/og-default.jpg"] },
   };
 }
 
-//----------------------------------------------------------
-// 🎨 MAIN SERVER COMPONENT
-//----------------------------------------------------------
-//----------------------------------------------------------
-// 🎨 MAIN SERVER COMPONENT
-//----------------------------------------------------------
 export default async function ArticleReaderPage({ params }) {
   const { slug } = await params;
-  await dbConnect();
-
-  const article = await Article.findOne({ slug }).lean();
-
-  if (!article) {
-    notFound();
-  }
-
-  const articleUrl = canonicalize(`/articles/${slug}`);
-
-  // 1. Format the Date safely
-  const dateToUse = article.dateOfPublishing ? new Date(article.dateOfPublishing) : new Date(article.createdAt);
-  const formattedDate = dateToUse.toLocaleDateString("en-US", {
-    year: "numeric",
-    month: "long",
-    day: "numeric",
-  });
-
-  // 2. Calculate read time
-  const readTime = calculateReadTime(article.content);
-
-  // 3. 🧠 BUILD RICH SCHEMAS FOR GOOGLE
-  
-  // Custom Article Schema (Crucial for getting into Google News/Discover)
+  const article = await getPublishedArticle(slug);
+  if (!article) notFound();
+  const articleUrl = canonicalize(`/articles/${article.slug}`);
+  const publishedAt = new Date(article.dateOfPublishing || article.createdAt);
+  const formattedDate = publishedAt.toLocaleDateString("en-US", { year: "numeric", month: "long", day: "numeric" });
   const articleSchema = {
-    "@context": "https://schema.org",
-    "@type": "Article",
-    "mainEntityOfPage": {
-      "@type": "WebPage",
-      "@id": articleUrl
-    },
-    "headline": article.title,
-    "description": article.excerpt,
-    "image": article.thumbnail || `${SEO_CONFIG.siteUrl}/og-default.jpg`,
-    "author": {
-      "@type": "Person",
-      "name": article.author,
-      "url": SEO_CONFIG.siteUrl
-    },
-    "publisher": getOrganizationSchema(),
-    "datePublished": dateToUse.toISOString(),
-    "dateModified": new Date(article.updatedAt).toISOString()
+    "@context": "https://schema.org", "@type": "Article", mainEntityOfPage: { "@type": "WebPage", "@id": articleUrl }, headline: article.title, description: article.excerpt, image: article.thumbnail || `${SEO_CONFIG.siteUrl}/og-default.jpg`, author: { "@type": "Person", name: article.author, url: SEO_CONFIG.siteUrl }, publisher: getOrganizationSchema(), datePublished: publishedAt.toISOString(), dateModified: new Date(article.updatedAt || article.createdAt).toISOString(),
   };
-
-  const breadcrumbSchema = getBreadcrumbSchema([
-    { name: "Home", url: canonicalize("/") },
-    { name: "Articles", url: canonicalize("/articles") },
-    { name: article.title, url: articleUrl },
-  ]);
-
-  const ld = [articleSchema, breadcrumbSchema];
-
-  // 4. 🔥 DEFINE THE SERIALIZED ARTICLE HERE (This was missing!)
-  const serializedArticle = {
-    ...article,
-    _id: article._id.toString(), 
-    createdAt: article.createdAt?.toISOString() || null,
-    updatedAt: article.updatedAt?.toISOString() || null,
-    dateOfPublishing: article.dateOfPublishing?.toISOString() || null,
-  };
-
-  // 5. Pass everything to the Client Component
-  return (
-    <>
-      {/* 🔥 Inject Invisible JSON-LD Schemas into the Head */}
-      <JsonLd data={ld} />
-      
-      <ArticleContentClient 
-        article={serializedArticle} 
-        formattedDate={formattedDate} 
-        readTime={readTime} 
-      />
-    </>
-  );
+  const breadcrumbSchema = getBreadcrumbSchema([{ name: "Home", url: canonicalize("/") }, { name: "Articles", url: canonicalize("/articles") }, { name: article.title, url: articleUrl }]);
+  const { content, ...clientArticle } = article;
+  return <><JsonLd data={[articleSchema, breadcrumbSchema]} /><ArticleContentClient article={clientArticle} formattedDate={formattedDate} readTime={calculateReadTime(content)}><ArticleRichText html={content} /></ArticleContentClient></>;
 }

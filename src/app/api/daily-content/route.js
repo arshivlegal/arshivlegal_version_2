@@ -1,80 +1,35 @@
 import { NextResponse } from "next/server";
+import { revalidatePath, revalidateTag } from "next/cache";
 import connectToDB from "@/lib/dbConnect";
 import DailyContent from "@/models/DailyContent";
 import { ApiResponse } from "@/utils/ApiResponse";
 import { ApiError } from "@/utils/ApiError";
-import { validateBody } from "@/utils/validateRequest";
+import { getAdminSession, requireAdmin, requireSameOrigin } from "@/lib/requestSecurity";
 import { dailyContentCreateSchema } from "@/validators/dailyContent.validator";
+import { DAILY_INSIGHT_CACHE_TAG } from "@/lib/dailyContentCache";
 
-export async function OPTIONS() {
-  return NextResponse.json({}, { status: 200 });
-}
+export const runtime = "nodejs";
+export const dynamic = "force-dynamic";
+const jsonError = (status, message) => NextResponse.json(new ApiError(status, message), { status, headers: { "Cache-Control": "no-store" } });
+function integerParameter(value, fallback, maximum) { if (value === null || !/^\d+$/.test(value)) return fallback; const number = Number(value); return Number.isSafeInteger(number) && number > 0 ? Math.min(number, maximum) : fallback; }
+function textSearch(value) { return value.replace(/[^\p{L}\p{N}\s]/gu, " ").replace(/\s+/g, " ").trim().slice(0, 100); }
+function invalidateDailyInsights() { revalidateTag(DAILY_INSIGHT_CACHE_TAG, "max"); revalidatePath("/"); revalidatePath("/daily-insights"); }
 
-// GET ALL DAILY CONTENT (For Dashboard & Public Frontend)
-export async function GET(req) {
+export async function OPTIONS() { return new NextResponse(null, { status: 204, headers: { Allow: "GET, POST, OPTIONS" } }); }
+export async function GET(request) {
   try {
-    await connectToDB();
-
-    const { searchParams } = new URL(req.url);
-    const query = searchParams.get("query") || "";
-    const platform = searchParams.get("platform") || "";
-    const page = parseInt(searchParams.get("page")) || 1;
-    const limit = Math.min(50, parseInt(searchParams.get("limit")) || 12);
-    const skip = (page - 1) * limit;
-    const publishedParam = searchParams.get("published");
-
-    const filter = {};
-    if (publishedParam === "true") filter.isPublished = true;
+    await connectToDB(); const params = new URL(request.url).searchParams; const page = integerParameter(params.get("page"), 1, 10_000); const limit = integerParameter(params.get("limit"), 12, 50); const platform = params.get("platform")?.trim().slice(0, 30) || ""; const query = textSearch(params.get("query") || ""); const isAdmin = Boolean(await getAdminSession(request)); const filter = isAdmin ? {} : { isPublished: true };
+    if (isAdmin && params.get("published") === "true") filter.isPublished = true;
+    if (isAdmin && params.get("published") === "false") filter.isPublished = false;
     if (platform) filter.platform = platform;
-
-    // Search across title and description
-    if (query && query.trim()) {
-      const searchRegex = new RegExp(query.trim(), "i");
-      filter.$or = [{ title: searchRegex }, { description: searchRegex }];
-    }
-
-    const dailyContents = await DailyContent.find(filter)
-      .sort({ createdAt: -1 }) // Newest first
-      .skip(skip)
-      .limit(limit)
-      .lean();
-
-    const total = await DailyContent.countDocuments(filter);
-
-    return NextResponse.json(
-      new ApiResponse(200, {
-        count: dailyContents.length,
-        total,
-        currentPage: page,
-        totalPages: Math.ceil(total / limit),
-        dailyContents,
-      }),
-      { status: 200 }
-    );
-  } catch (error) {
-    return NextResponse.json(new ApiError(500, error.message), { status: 500 });
-  }
+    if (query) filter.$text = { $search: query };
+    const projection = { title: 1, platform: 1, description: 1, externalLink: 1, thumbnail: 1, isPublished: 1, createdAt: 1 };
+    const [dailyContents, total] = await Promise.all([DailyContent.find(filter, projection).sort(query ? { score: { $meta: "textScore" }, createdAt: -1 } : { createdAt: -1 }).skip((page - 1) * limit).limit(limit).lean(), DailyContent.countDocuments(filter)]);
+    return NextResponse.json(new ApiResponse(200, { count: dailyContents.length, total, currentPage: page, totalPages: Math.ceil(total / limit), dailyContents, searchQuery: query || null, platformFilter: platform || null }));
+  } catch (error) { console.error("Daily content list failed", error); return jsonError(500, "Unable to fetch Daily Insights"); }
 }
-
-// CREATE NEW DAILY CONTENT
-export async function POST(req) {
-  try {
-    await connectToDB();
-    const body = await req.json();
-
-    const validated = await validateBody(dailyContentCreateSchema, body);
-    if (validated instanceof NextResponse) return validated;
-
-    const content = await DailyContent.create(validated);
-
-    return NextResponse.json(
-      new ApiResponse(201, content, "Daily content published successfully"),
-      { status: 201 }
-    );
-  } catch (error) {
-    return NextResponse.json(
-      new ApiError(error.statusCode || 500, error.message),
-      { status: error.statusCode || 500 }
-    );
-  }
+export async function POST(request) {
+  const originError = requireSameOrigin(request); if (originError) return originError;
+  const { response } = await requireAdmin(request); if (response) return response;
+  try { const parsed = dailyContentCreateSchema.safeParse(await request.json()); if (!parsed.success) return jsonError(400, parsed.error.issues[0]?.message || "Invalid Daily Insight data"); await connectToDB(); const content = await DailyContent.create(parsed.data); invalidateDailyInsights(); return NextResponse.json(new ApiResponse(201, content, "Daily content published successfully"), { status: 201 }); } catch (error) { console.error("Daily content create failed", error); return jsonError(500, "Unable to create Daily Insight"); }
 }

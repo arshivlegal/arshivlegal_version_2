@@ -9,39 +9,35 @@ import CategoryFilters from "@/components/ui/CategoryFilters";
 export default function BlogsClient({ initialData }) {
   const [activeTag, setActiveTag] = useState("All");
   const [searchQuery, setSearchQuery] = useState("");
+  const normalizedQuery = searchQuery.trim().toLocaleLowerCase("en-US");
 
   const filteredBlogs = initialData.filter((blog) => {
-    const matchesTag = activeTag === "All" || (Array.isArray(blog.tags) ? blog.tags.includes(activeTag) : blog.tag === activeTag);
-    const lowerQuery = searchQuery.toLowerCase();
-    const matchesSearch = !lowerQuery || 
-      blog.title.toLowerCase().includes(lowerQuery) || 
-      blog.description.toLowerCase().includes(lowerQuery) ||
-      (Array.isArray(blog.tags) ? blog.tags.some(t => t.toLowerCase().includes(lowerQuery)) : blog.tag?.toLowerCase().includes(lowerQuery));
-
+    const tags = Array.isArray(blog.tags) ? blog.tags : [];
+    const matchesTag = activeTag === "All" || tags.includes(activeTag);
+    const matchesSearch = !normalizedQuery
+      || blog.title.toLocaleLowerCase("en-US").includes(normalizedQuery)
+      || blog.description.toLocaleLowerCase("en-US").includes(normalizedQuery)
+      || tags.some((tag) => tag.toLocaleLowerCase("en-US").includes(normalizedQuery));
     return matchesTag && matchesSearch;
   });
 
   return (
     <main className="flex w-full flex-col items-center bg-white">
-      
       <section className="flex w-full justify-center px-[var(--S24)] py-16 md:px-[var(--S40)] md:py-[120px]">
         <div className="flex w-full max-w-7xl items-center justify-between">
           <div className="flex w-full max-w-[769px] flex-col items-start gap-[40px]">
             <h1 className="heading-h1 font-bold text-[var(--primary-main)]">Blogs</h1>
-            
-            {/* Added the `suggestions` prop here! */}
-            <SearchBar 
-              placeholder="Search blogs related to IPR." 
+            <SearchBar
+              placeholder="Search blogs related to IPR."
               searchQuery={searchQuery}
               onSearchChange={setSearchQuery}
-              suggestions={searchQuery ? filteredBlogs : []} 
+              suggestions={searchQuery ? filteredBlogs : []}
             />
           </div>
         </div>
       </section>
 
-      {/* Rest of the page remains identical... */}
-      <section id="results-section" className="flex w-full justify-center px-[var(--S24)] md:px-[var(--S40)] pb-16 md:pb-[120px]">
+      <section id="results-section" className="flex w-full justify-center px-[var(--S24)] pb-16 md:px-[var(--S40)] md:pb-[120px]">
         <div className="flex w-full max-w-7xl flex-col items-start gap-[50px]">
           <div className="w-full">
             <CategoryFilters activeCategory={activeTag} onCategoryChange={setActiveTag} />
@@ -54,7 +50,11 @@ export default function BlogsClient({ initialData }) {
                 <p className="font-secondary text-[18px] text-gray-500">
                   No blogs found {searchQuery ? `for "${searchQuery}"` : ""} {activeTag !== "All" ? `in ${activeTag}` : ""}.
                 </p>
-                <button onClick={() => { setActiveTag("All"); setSearchQuery(""); }} className="font-secondary text-[var(--accent-main)] underline underline-offset-4">
+                <button
+                  type="button"
+                  onClick={() => { setActiveTag("All"); setSearchQuery(""); }}
+                  className="font-secondary text-[var(--accent-main)] underline underline-offset-4"
+                >
                   Clear all filters
                 </button>
               </div>

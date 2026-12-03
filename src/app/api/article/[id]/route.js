@@ -1,110 +1,34 @@
 import { NextResponse } from "next/server";
+import { revalidatePath, revalidateTag } from "next/cache";
+import mongoose from "mongoose";
 import connectToDB from "@/lib/dbConnect";
 import Article from "@/models/Article";
+import cloudinary from "@/lib/cloudinary";
 import { ApiError } from "@/utils/ApiError";
 import { ApiResponse } from "@/utils/ApiResponse";
-import cloudinary from "@/lib/cloudinary";
-import mongoose from "mongoose";
 import { articleUpdateSchema } from "@/validators/article.validator";
-import { validateBody } from "@/utils/validateRequest";
+import { getAdminSession, requireAdmin, requireSameOrigin } from "@/lib/requestSecurity";
+import { hasVisibleRichText, sanitizeRichHtml } from "@/lib/richText";
+import { ARTICLE_CACHE_TAG } from "@/lib/articleCache";
 
-// GET A SINGLE ARTICLE (For Edit Form & Public Reader Page)
-export async function GET(req, context) {
-  try {
-    await connectToDB();
-    const params = await context.params;
-    const { id } = params;
+export const runtime = "nodejs";
+export const dynamic = "force-dynamic";
+const jsonError = (status, message) => NextResponse.json(new ApiError(status, message), { status, headers: { "Cache-Control": "no-store" } });
+async function getId(context) { const { id } = await context.params; return id; }
+function invalidatePublicArticle(...slugs) { const namespace = process.env.USE_TEST_COLLECTIONS === "true" ? "test" : "live"; revalidateTag(ARTICLE_CACHE_TAG, "max"); revalidatePath("/"); revalidatePath("/articles"); for (const slug of new Set(slugs.filter(Boolean))) { revalidateTag(`${namespace}:article:${slug}`, "max"); revalidatePath(`/articles/${slug}`); } }
 
-    if (!mongoose.Types.ObjectId.isValid(id)) {
-      return NextResponse.json(new ApiError(400, "Invalid Article ID"), { status: 400 });
-    }
-
-    // Fetch full document including rich text content
-    const article = await Article.findById(id).lean();
-    if (!article) {
-      return NextResponse.json(new ApiError(404, "Article not found"), { status: 404 });
-    }
-
-    return NextResponse.json(new ApiResponse(200, article, "Article fetched"), { status: 200 });
-  } catch (error) {
-    return NextResponse.json(new ApiError(500, error.message), { status: 500 });
-  }
+export async function GET(request, context) {
+  try { const id = await getId(context); if (!mongoose.Types.ObjectId.isValid(id)) return jsonError(400, "Invalid Article ID"); const isAdmin = Boolean(await getAdminSession(request)); await connectToDB(); const article = await Article.findOne(isAdmin ? { _id: id } : { _id: id, isPublished: true }).lean(); if (!article) return jsonError(404, "Article not found"); article.content = sanitizeRichHtml(article.content); return NextResponse.json(new ApiResponse(200, article, "Article fetched")); } catch (error) { console.error("Article read failed", error); return jsonError(500, "Unable to fetch Article"); }
 }
 
-// UPDATE AN ARTICLE
-export async function PUT(req, context) {
-  try {
-    await connectToDB();
-    const params = await context.params;
-    const { id } = params;
-
-    if (!mongoose.Types.ObjectId.isValid(id)) {
-      return NextResponse.json(new ApiError(400, "Invalid Article ID"), { status: 400 });
-    }
-
-    const body = await req.json();
-    const validated = await validateBody(articleUpdateSchema, body);
-    if (validated instanceof NextResponse) return validated;
-
-    // Strict allowed fields check
-    const allowed = [
-      "title", "author", "dateOfPublishing", "category", "excerpt",
-      "content", "thumbnail", "thumbnailPublicId", "isPublished", "slug"
-    ];
-
-    const updates = Object.fromEntries(
-      Object.entries(validated).filter(([k]) => allowed.includes(k))
-    );
-
-    const article = await Article.findById(id);
-    if (!article) {
-      return NextResponse.json(new ApiError(404, "Article not found"), { status: 404 });
-    }
-
-    // 🔥 SMART CLOUDINARY CLEANUP (Deletes old image if replaced)
-    if (
-      updates.thumbnail &&
-      article.thumbnailPublicId &&
-      updates.thumbnailPublicId !== article.thumbnailPublicId
-    ) {
-      cloudinary.uploader.destroy(article.thumbnailPublicId).catch(console.error);
-    }
-
-    const updatedArticle = await Article.findByIdAndUpdate(
-      id,
-      { $set: updates },
-      { new: true, lean: true, runValidators: true }
-    );
-
-    return NextResponse.json(new ApiResponse(200, updatedArticle, "Article updated"), { status: 200 });
-  } catch (error) {
-    return NextResponse.json(new ApiError(500, error.message), { status: 500 });
-  }
+export async function PUT(request, context) {
+  const originError = requireSameOrigin(request); if (originError) return originError;
+  const { response } = await requireAdmin(request); if (response) return response;
+  try { const id = await getId(context); if (!mongoose.Types.ObjectId.isValid(id)) return jsonError(400, "Invalid Article ID"); const parsed = articleUpdateSchema.safeParse(await request.json()); if (!parsed.success) return jsonError(400, parsed.error.issues[0]?.message || "Invalid Article data"); const updates = parsed.data; if (Object.hasOwn(updates, "content")) { updates.content = sanitizeRichHtml(updates.content); if (!hasVisibleRichText(updates.content)) return jsonError(400, "Content is required"); } await connectToDB(); const existing = await Article.findById(id); if (!existing) return jsonError(404, "Article not found"); const oldImageId = existing.thumbnailPublicId; Object.assign(existing, updates); await existing.save(); invalidatePublicArticle(existing.slug); if (updates.thumbnailPublicId && updates.thumbnailPublicId !== oldImageId && oldImageId) { try { await cloudinary.uploader.destroy(oldImageId, { resource_type: "image", invalidate: true }); } catch (error) { console.error("Old Cloudinary asset cleanup failed", error); } } return NextResponse.json(new ApiResponse(200, existing, "Article updated")); } catch (error) { console.error("Article update failed", error); return jsonError(500, "Unable to update Article"); }
 }
 
-// DELETE AN ARTICLE
-export async function DELETE(req, context) {
-  try {
-    await connectToDB();
-    const params = await context.params;
-    const { id } = params;
-
-    if (!mongoose.Types.ObjectId.isValid(id)) {
-      return NextResponse.json(new ApiError(400, "Invalid Article ID"), { status: 400 });
-    }
-
-    const deleted = await Article.findByIdAndDelete(id).lean();
-    if (!deleted) {
-      return NextResponse.json(new ApiError(404, "Article not found"), { status: 404 });
-    }
-
-    // 🔥 SMART CLOUDINARY CLEANUP (Deletes image permanently)
-    if (deleted.thumbnailPublicId) {
-      cloudinary.uploader.destroy(deleted.thumbnailPublicId).catch(console.error);
-    }
-
-    return NextResponse.json(new ApiResponse(200, deleted, "Article deleted"), { status: 200 });
-  } catch (error) {
-    return NextResponse.json(new ApiError(500, error.message), { status: 500 });
-  }
+export async function DELETE(request, context) {
+  const originError = requireSameOrigin(request); if (originError) return originError;
+  const { response } = await requireAdmin(request); if (response) return response;
+  try { const id = await getId(context); if (!mongoose.Types.ObjectId.isValid(id)) return jsonError(400, "Invalid Article ID"); await connectToDB(); const deleted = await Article.findByIdAndDelete(id).lean(); if (!deleted) return jsonError(404, "Article not found"); invalidatePublicArticle(deleted.slug); if (deleted.thumbnailPublicId) { try { await cloudinary.uploader.destroy(deleted.thumbnailPublicId, { resource_type: "image", invalidate: true }); } catch (error) { console.error("Cloudinary asset cleanup failed", error); } } return NextResponse.json(new ApiResponse(200, deleted, "Article deleted")); } catch (error) { console.error("Article delete failed", error); return jsonError(500, "Unable to delete Article"); }
 }

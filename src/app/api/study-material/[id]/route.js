@@ -1,80 +1,31 @@
 import { NextResponse } from "next/server";
+import { revalidatePath, revalidateTag } from "next/cache";
+import mongoose from "mongoose";
 import connectToDB from "@/lib/dbConnect";
 import StudyMaterial from "@/models/StudyMaterial";
+import cloudinary from "@/lib/cloudinary";
 import { ApiError } from "@/utils/ApiError";
 import { ApiResponse } from "@/utils/ApiResponse";
-import cloudinary from "@/lib/cloudinary"; 
-import mongoose from "mongoose";
+import { studyMaterialUpdateSchema } from "@/validators/studyMaterial.validator";
+import { getAdminSession, requireAdmin, requireSameOrigin } from "@/lib/requestSecurity";
+import { STUDY_MATERIAL_CACHE_TAG } from "@/lib/studyMaterialCache";
 
-// GET - Fetches a single resource for the Edit Form
-export async function GET(req, context) {
-  try {
-    await connectToDB();
-    const params = await context.params;
-    const { id } = params;
+export const runtime = "nodejs";
+export const dynamic = "force-dynamic";
+const jsonError = (status, message) => NextResponse.json(new ApiError(status, message), { status, headers: { "Cache-Control": "no-store" } });
+async function getId(context) { const { id } = await context.params; return id; }
+function invalidateKnowledgeHub() { revalidateTag(STUDY_MATERIAL_CACHE_TAG, "max"); revalidatePath("/"); revalidatePath("/knowledge-hub"); }
 
-    if (!mongoose.Types.ObjectId.isValid(id)) {
-      return NextResponse.json(new ApiError(400, "Invalid ID"), { status: 400 });
-    }
-
-    const material = await StudyMaterial.findById(id).lean();
-    if (!material) {
-      return NextResponse.json(new ApiError(404, "Material not found"), { status: 404 });
-    }
-
-    return NextResponse.json(new ApiResponse(200, material), { status: 200 });
-  } catch (error) {
-    return NextResponse.json(new ApiError(500, error.message), { status: 500 });
-  }
+export async function GET(request, context) {
+  try { const id = await getId(context); if (!mongoose.Types.ObjectId.isValid(id)) return jsonError(400, "Invalid ID"); const isAdmin = Boolean(await getAdminSession(request)); await connectToDB(); const material = await StudyMaterial.findOne(isAdmin ? { _id: id } : { _id: id, isPublished: true }).lean(); if (!material) return jsonError(404, "Material not found"); return NextResponse.json(new ApiResponse(200, material, "Material fetched")); } catch (error) { console.error("Study material read failed", error); return jsonError(500, "Unable to fetch study material"); }
 }
-
-// PUT - Updates a single resource from the Edit Form
-export async function PUT(req, context) {
-  try {
-    await connectToDB();
-    const params = await context.params;
-    const { id } = params;
-    const body = await req.json();
-
-    if (!mongoose.Types.ObjectId.isValid(id)) {
-      return NextResponse.json(new ApiError(400, "Invalid ID"), { status: 400 });
-    }
-
-    const updated = await StudyMaterial.findByIdAndUpdate(id, body, { new: true, runValidators: true });
-    
-    if (!updated) {
-      return NextResponse.json(new ApiError(404, "Material not found"), { status: 404 });
-    }
-
-    return NextResponse.json(new ApiResponse(200, updated, "Material updated"), { status: 200 });
-  } catch (error) {
-    return NextResponse.json(new ApiError(500, error.message), { status: 500 });
-  }
+export async function PUT(request, context) {
+  const originError = requireSameOrigin(request); if (originError) return originError;
+  const { response } = await requireAdmin(request); if (response) return response;
+  try { const id = await getId(context); if (!mongoose.Types.ObjectId.isValid(id)) return jsonError(400, "Invalid ID"); const parsed = studyMaterialUpdateSchema.safeParse(await request.json()); if (!parsed.success) return jsonError(400, parsed.error.issues[0]?.message || "Invalid study material"); await connectToDB(); const existing = await StudyMaterial.findById(id); if (!existing) return jsonError(404, "Material not found"); const oldPdfPublicId = existing.pdfPublicId; Object.assign(existing, parsed.data); await existing.save(); invalidateKnowledgeHub(); if (parsed.data.pdfPublicId && parsed.data.pdfPublicId !== oldPdfPublicId && oldPdfPublicId) { try { await cloudinary.uploader.destroy(oldPdfPublicId, { resource_type: "raw", invalidate: true }); } catch (error) { console.error("Old Cloudinary PDF cleanup failed", error); } } return NextResponse.json(new ApiResponse(200, existing, "Material updated")); } catch (error) { console.error("Study material update failed", error); return jsonError(500, "Unable to update study material"); }
 }
-
-// DELETE - Removes the resource and deletes the PDF from Cloudinary
-export async function DELETE(req, context) {
-  try {
-    await connectToDB();
-    const params = await context.params;
-    const { id } = params;
-
-    if (!mongoose.Types.ObjectId.isValid(id)) {
-      return NextResponse.json(new ApiError(400, "Invalid ID"), { status: 400 });
-    }
-
-    const deleted = await StudyMaterial.findByIdAndDelete(id).lean();
-    if (!deleted) {
-      return NextResponse.json(new ApiError(404, "Material not found"), { status: 404 });
-    }
-
-    // AUTOMATIC PDF CLEANUP
-    if (deleted.pdfPublicId) {
-      await cloudinary.uploader.destroy(deleted.pdfPublicId, { resource_type: "raw" });
-    }
-
-    return NextResponse.json(new ApiResponse(200, deleted, "Material deleted"), { status: 200 });
-  } catch (error) {
-    return NextResponse.json(new ApiError(500, error.message), { status: 500 });
-  }
+export async function DELETE(request, context) {
+  const originError = requireSameOrigin(request); if (originError) return originError;
+  const { response } = await requireAdmin(request); if (response) return response;
+  try { const id = await getId(context); if (!mongoose.Types.ObjectId.isValid(id)) return jsonError(400, "Invalid ID"); await connectToDB(); const deleted = await StudyMaterial.findByIdAndDelete(id).lean(); if (!deleted) return jsonError(404, "Material not found"); invalidateKnowledgeHub(); if (deleted.pdfPublicId) { try { await cloudinary.uploader.destroy(deleted.pdfPublicId, { resource_type: "raw", invalidate: true }); } catch (error) { console.error("Cloudinary PDF cleanup failed", error); } } return NextResponse.json(new ApiResponse(200, deleted, "Material deleted")); } catch (error) { console.error("Study material delete failed", error); return jsonError(500, "Unable to delete study material"); }
 }
