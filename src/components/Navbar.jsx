@@ -6,11 +6,17 @@ import Image from "next/image";
 import { usePathname } from "next/navigation";
 import { navLinks } from "@/Data/Navlink";
 import AnimatedGavelIcon from "./AnimatedGavelIcon";
-import ContactModal from "./ContactModal"; // 🔥 Imported the new modal! Adjust path if needed (e.g. "@/components/ContactModal")
+import ContactModal from "./ContactModal";
+
+const DEFAULT_MODAL = {
+  isOpen: false,
+  heading: "Contact Arshiv Legal",
+  eyebrow: "Free Consultation",
+};
 
 export default function Navbar() {
   const [isMenuOpen, setIsMenuOpen] = useState(false);
-  const [showContactModal, setShowContactModal] = useState(false); // 🔥 Added state for the modal
+  const [contactModal, setContactModal] = useState(DEFAULT_MODAL);
   const pathname = usePathname();
 
   // Lock body scroll when mobile menu is open
@@ -19,6 +25,26 @@ export default function Navbar() {
     else document.body.style.overflow = "";
     return () => (document.body.style.overflow = "");
   }, [isMenuOpen]);
+
+  // Listen for global modal triggers from any component (ResourceRequest, Footer, etc.)
+  useEffect(() => {
+    const handleOpenModal = (e) => {
+      setContactModal({
+        isOpen: true,
+        heading: e?.detail?.heading || DEFAULT_MODAL.heading,
+        eyebrow: e?.detail?.eyebrow || DEFAULT_MODAL.eyebrow,
+      });
+    };
+
+    window.addEventListener("open-contact-modal", handleOpenModal);
+    return () => window.removeEventListener("open-contact-modal", handleOpenModal);
+  }, []);
+
+  const openDefaultModal = () =>
+    setContactModal({ ...DEFAULT_MODAL, isOpen: true });
+
+  const closeContactModal = () =>
+    setContactModal((prev) => ({ ...prev, isOpen: false }));
 
   const toggleMenu = () => setIsMenuOpen((prev) => !prev);
   const closeMenu = () => setIsMenuOpen(false);
@@ -59,10 +85,11 @@ export default function Navbar() {
       {/* RIGHT SIDE CTA & MOBILE TOGGLE */}
       <div className="flex items-center gap-[var(--S16)] shrink-0">
         
-        {/* 🔥 Desktop CTA Button - Changed from <Link> to <button> */}
+        {/* Desktop CTA Button */}
         <div className="hidden xl:block">
           <button
-            onClick={() => setShowContactModal(true)}
+            type="button"
+            onClick={openDefaultModal}
             className="flex items-center justify-center rounded-[8px] bg-[var(--primary-main)] px-[20px] py-[8px] font-secondary text-[14px] font-medium text-white transition-opacity hover:opacity-90"
           >
             Free Consultation
@@ -108,12 +135,13 @@ export default function Navbar() {
             );
           })}
           
-          {/* 🔥 Mobile CTA Button - Changed from <Link> to <button> */}
+          {/* Mobile CTA Button */}
           <div className="mt-5 mb-3">
             <button
+              type="button"
               onClick={() => {
-                closeMenu(); // Closes the mobile dropdown
-                setShowContactModal(true); // Opens the popup
+                closeMenu();
+                openDefaultModal();
               }}
               className="flex w-full items-center justify-center rounded-[8px] bg-[var(--primary-main)] px-[24px] py-[10px] font-secondary text-[15px] font-medium text-white transition-opacity hover:opacity-90"
             >
@@ -123,10 +151,12 @@ export default function Navbar() {
         </div>
       </div>
       
-      {/* 🔥 Attach the modal so it's always ready to trigger */}
-      <ContactModal 
-        isOpen={showContactModal} 
-        onClose={() => setShowContactModal(false)} 
+      {/* Global Contact / Request Modal */}
+      <ContactModal
+        isOpen={contactModal.isOpen}
+        onClose={closeContactModal}
+        heading={contactModal.heading}
+        eyebrow={contactModal.eyebrow}
       />
     </nav>
   );

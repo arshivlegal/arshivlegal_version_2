@@ -21,7 +21,12 @@ const SERVICES = [
   { value: "Disputes & Litigation", label: "Disputes & Litigation", color: "border-red-500 bg-red-50 text-red-700", active: "ring-red-500/30 border-red-500" },
 ];
 
-export default function ContactModal({ isOpen, onClose }) {
+export default function ContactModal({
+  isOpen,
+  onClose,
+  heading = "Contact Arshiv Legal",
+  eyebrow = "Free Consultation",
+}) {
   const [success, setSuccess] = useState(false);
   const [isSubmittingForm, setIsSubmittingForm] = useState(false);
 
@@ -107,18 +112,20 @@ export default function ContactModal({ isOpen, onClose }) {
         ) : (
           <>
             {/* ══ HEADER ══ */}
+           {/* ══ HEADER ══ */}
             <div className="bg-[var(--primary-main)] p-6 sm:p-8 relative">
               <button
+                type="button"
                 onClick={handleClose}
                 className="absolute top-4 right-4 w-8 h-8 rounded-full bg-white/10 flex items-center justify-center text-white hover:bg-white/20 transition-all"
               >
                 <X size={16} />
               </button>
               <p className="text-white/70 uppercase tracking-[0.2em] text-xs font-bold mb-1">
-                Free Consultation
+                {eyebrow}
               </p>
               <h3 className="text-white font-bold text-2xl font-serif">
-                Contact Arshiv Legal
+                {heading}
               </h3>
             </div>
 
